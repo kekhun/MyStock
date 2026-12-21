@@ -646,11 +646,12 @@ async function showSupabaseAuth() {
 async function readSupabaseDocuments() {
   const client = getSupabase();
   const session = await requireSupabaseSession();
-  const { data, error } = await client.from("mystock_documents").select("name,value").eq("user_id", session.user.id);
+  const { data, error } = await client.from("mystock_documents").select("name,value,updated_at").eq("user_id", session.user.id);
   if (error) throw error;
   const docs = Object.fromEntries((data || []).map((row) => [row.name, row.value]));
   return {
     holdings: docs.holdings || [],
+    holdingsUpdatedAt: (data || []).find((row) => row.name === "holdings")?.updated_at ?? null,
     categories: docs.categories || [{ id: "uncategorized", name: "未分類", color: "#64748b", order: 99, archived: false }],
     prices: docs.prices || { fx: { USDTWD: { rate: 0, asOf: null, source: "missing" } }, quotes: {}, messages: [] },
     snapshots: docs.snapshots || [],
@@ -667,8 +668,31 @@ async function writeSupabaseDocument(name, value) {
   if (error) throw error;
 }
 
+// Never overwrite a holdings document changed after it was read.
+async function writeSupabaseHoldings(value, expectedUpdatedAt) {
+  const client = getSupabase();
+  const session = await requireSupabaseSession();
+  const row = { user_id: session.user.id, name: "holdings", value, updated_at: new Date().toISOString() };
+  if (expectedUpdatedAt === null) {
+    const { error } = await client.from("mystock_documents").insert(row);
+    if (error?.code === "23505") throw new Error("持股已在其他地方更新，請重新整理後再試。");
+    if (error) throw error;
+    return;
+  }
+  const { data, error } = await client.from("mystock_documents")
+    .update({ value, updated_at: row.updated_at })
+    .eq("user_id", session.user.id).eq("name", "holdings")
+    .eq("updated_at", expectedUpdatedAt).select("name");
+  if (error) throw error;
+  if (data?.length !== 1) throw new Error("持股已在其他地方更新，請重新整理後再試。");
+}
+
 async function writeSupabaseDocuments(docs) {
-  for (const name of documentNames) await writeSupabaseDocument(name, docs[name]);
+  const existing = await readSupabaseDocuments();
+  await writeSupabaseHoldings(docs.holdings, existing.holdingsUpdatedAt);
+  for (const name of documentNames.filter((name) => name !== "holdings")) {
+    await writeSupabaseDocument(name, docs[name]);
+  }
 }
 
 async function supabaseApi(path, options = {}) {
@@ -703,7 +727,7 @@ async function supabaseApi(path, options = {}) {
   }
   if (method === "POST" && path === "/api/holdings/import") {
     const holdings = applyImport(docs.holdings, docs.categories, body.changes, makeId);
-    await writeSupabaseDocument("holdings", holdings);
+    await writeSupabaseHoldings(holdings, docs.holdingsUpdatedAt);
     return { applied: body.changes.length };
   }
   if (method === "POST" && path === "/api/holdings") {
@@ -719,7 +743,7 @@ async function supabaseApi(path, options = {}) {
       categoryId: body.categoryId || "uncategorized",
       archived: false,
     };
-    await writeSupabaseDocument("holdings", [...docs.holdings, next]);
+    await writeSupabaseHoldings([...docs.holdings, next], docs.holdingsUpdatedAt);
     return next;
   }
   const holdingMatch = path.match(/^\/api\/holdings\/([^/]+)(\/archive)?$/);
@@ -737,7 +761,7 @@ async function supabaseApi(path, options = {}) {
           }
         : holding
     );
-    await writeSupabaseDocument("holdings", holdings);
+    await writeSupabaseHoldings(holdings, docs.holdingsUpdatedAt);
     return holdings.find((holding) => holding.id === id);
   }
   if (method === "POST" && path === "/api/categories") {
