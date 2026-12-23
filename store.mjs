@@ -7,6 +7,7 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.join(__dirname, "data");
 
 export const DATA_FILES = {
+  deposits: "deposits.json",
   holdings: "holdings.json",
   categories: "categories.json",
   prices: "prices.json",
@@ -19,13 +20,17 @@ let poolPromise = null;
 
 async function readLocalJson(name) {
   const file = path.join(DATA_DIR, DATA_FILES[name]);
-  const raw = await fs.readFile(file, "utf8");
-  return JSON.parse(raw);
+  try {
+    return JSON.parse(await fs.readFile(file, "utf8"));
+  } catch (error) {
+    if (name === "deposits" && error.code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 async function writeLocalJson(name, value) {
   const file = path.join(DATA_DIR, DATA_FILES[name]);
-  await fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`);
+  await fs.writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 }
 
 function postgresSslConfig() {
@@ -60,6 +65,7 @@ async function getPool() {
 
 async function seedPostgres(pool) {
   for (const name of Object.keys(DATA_FILES)) {
+    if (name === "deposits") continue;
     const existing = await pool.query("SELECT 1 FROM mystock_documents WHERE name = $1", [name]);
     if (existing.rowCount) continue;
     const value = await readLocalJson(name);
@@ -80,6 +86,7 @@ export async function readJson(name) {
   if (!usePostgres) return readLocalJson(name);
   const pool = await getPool();
   const result = await pool.query("SELECT value FROM mystock_documents WHERE name = $1", [name]);
+  if (!result.rowCount && name === "deposits") return [];
   if (!result.rowCount) throw new Error(`Missing data document: ${name}`);
   return result.rows[0].value;
 }

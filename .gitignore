@@ -2,7 +2,12 @@
 node_modules/
 
 # Local private portfolio data. Do not publish this to a public GitHub Pages repo.
-data/*.json
+data/
+.env
+.env.*
+*.csv
+*.xlsx
+*.xls
 
 # Local backup/export files.
 mystock-backup*.json

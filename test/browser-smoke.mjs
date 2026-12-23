@@ -21,6 +21,8 @@ try {
   await fs.mkdir(artifacts, { recursive: true });
   const documents = { holdings, categories, snapshots, settings: { cacheQuotesForMinutes: 10, alphaVantageApiKey: "test-secret-never-expose" }, prices: { fx: { USDTWD: { rate: 30, asOf: "2026-01-01", source: "test" } }, quotes: { VOO: { price: 100, asOf: "2026-01-01", source: "test" } } } };
   for (const [name, value] of Object.entries(documents)) await fs.writeFile(path.join(temp, "data", `${name}.json`), JSON.stringify(value));
+  delete process.env.DATABASE_URL;
+  process.env.APP_PASSWORD = crypto.randomUUID();
   const { createServer } = await import(pathToFileURL(path.join(temp, "server.mjs")));
   server = createServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -35,7 +37,12 @@ try {
     window.registeredSiteTools = {};
     Object.defineProperty(document, "modelContext", { value: { registerTool(tool) { window.registeredSiteTools[tool.name] = tool; } } });
   });
+  for (const [path, method] of [["/api/export/data.json", "GET"], ["/api/portfolio", "GET"], ["/api/deposits", "POST"]]) {
+    assert.equal((await fetch(url + path, { method })).status, 401);
+  }
   await page.goto(url);
+  await page.locator('[name=password]').fill(process.env.APP_PASSWORD);
+  await page.locator('button[type=submit]').click();
   await page.waitForFunction(() => Object.keys(window.registeredSiteTools).length === 5);
   assert.equal(await page.locator("#holdingsRows .holding-row").count(), 2);
   const view = await page.evaluate(() => window.registeredSiteTools.mystock_get_positions.execute({ symbol: "VOO" }));
@@ -93,8 +100,8 @@ try {
   assert.match(await page.locator("#importRows").innerText(), /13/);
 
   // Direct API stale-preview rejection preserves every row and existing snapshots.
-  const response = await fetch(url + "/api/holdings/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ changes: [{ ...holdings[0], expectedShares: 10, shares: 20 }] }) });
-  assert.equal(response.status, 409);
+  const response = await page.request.post(url + "/api/holdings/import", { data: { changes: [{ ...holdings[0], expectedShares: 10, shares: 20 }] } });
+  assert.equal(response.status(), 409);
   saved = JSON.parse(await fs.readFile(path.join(temp, "data/holdings.json")));
   assert.equal(saved[0].shares, 12);
 
@@ -122,8 +129,8 @@ try {
     ]), "Options");
     return Array.from(new Uint8Array(window.XLSX.write(book, { type: "array", bookType: "xlsx" })));
   });
-  const generalResponse = await fetch(url + "/api/holdings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ broker: "E*TRADE", symbol: "AMBA", shares: 568, categoryId: "core", currency: "USD", market: "US" }) });
-  assert.equal(generalResponse.status, 201);
+  const generalResponse = await page.request.post(url + "/api/holdings", { data: { broker: "E*TRADE", symbol: "AMBA", shares: 568, categoryId: "core", currency: "USD", market: "US" } });
+  assert.equal(generalResponse.status(), 201);
   await page.locator("#recheckImport").click();
   await page.locator("#positionFile").setInputFiles({ name: "ByBenefitType_collapsed.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from(stockBook) });
   await page.waitForFunction(() => document.getElementById("importMessage").textContent.includes("RS 可出售 426") && document.getElementById("importRows").children.length === 2);
@@ -148,6 +155,22 @@ try {
   await page.locator('[data-tab="holdings"]').click();
   await page.screenshot({ path: path.join(artifacts, "holdings-mobile.png"), fullPage: true });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.locator('[data-tab="deposits"]').click();
+  await page.locator("#newDeposit").click();
+  await page.fill("#depositForm [name=bank]", "測試銀行");
+  await page.fill("#depositForm [name=balance]", "1234");
+  assert.equal(await page.isVisible("#maturityField"), false);
+  await page.click("#depositForm [type=submit]");
+  await page.waitForSelector("#depositRows .deposit-row");
+  await page.reload();
+  await page.waitForSelector("#kpis .kpi");
+  await page.click("#saveSnapshot");
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("投資與存款快照"));
+  const backup = await (await page.request.get(url + "/api/export/data.json")).json();
+  assert.equal(backup.settings.alphaVantageApiKey, "");
+  assert.deepEqual(backup.snapshots[0], snapshots[0]);
+  assert.equal(backup.snapshots[1].totals.totalAssetsTwd, 55234);
+  assert.equal(backup.deposits[0].balance, 1234);
   assert.deepEqual(errors, []);
   console.log(`Browser smoke passed: CSV/XLSX/Big5/Stock Plan, confirmation/cancel, API validation, merged AMBA 1180, tool previews, timeline dimensions, desktop/mobile. Screenshots: ${artifacts}`);
 } finally {

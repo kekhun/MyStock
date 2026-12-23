@@ -16,7 +16,7 @@ export function compareSnapshots(snapshots, startId, endId) {
     start: { id: start.id, date: start.date, createdAt: start.createdAt || null, valueTwd: start.totals.twd },
     end: { id: end.id, date: end.date, createdAt: end.createdAt || null, valueTwd: end.totals.twd },
     valueChangeTwd: valueChange, changeRatio: start.totals.twd ? valueChange / start.totals.twd : null,
-    note: "資產變化包含股數、股價與匯率變化，不等於投資報酬或損益。",
+    scope: "investment", note: "僅比較投資資產，不含銀行存款。股數、股價與匯率變化均會影響估值。",
     detailStatus: hasDetails ? "available" : "總額歷史缺少持股明細，無法比較單股變化",
     stocks: hasDetails ? symbols.map((symbol) => {
       const a = start.bySymbol[symbol]; const b = end.bySymbol[symbol];
@@ -54,7 +54,7 @@ export function createSiteTools({ getPortfolio, showAdjustment, previewImport })
   } });
   return [
     define("mystock_get_positions", "查詢目前持股、跨券商合併股數與估值。可依股票或券商篩選。不提供密鑰，也不更新股價。", schema({ symbol: string, broker: string }), async (args) => portfolioView(await getPortfolio(), args)),
-    define("mystock_list_snapshots", "列出已儲存快照及日期，標明只有總額的舊歷史。", schema(), async () => ({ snapshots: sortedSnapshots((await getPortfolio()).snapshots).map((s) => ({ id: s.id, date: s.date, createdAt: s.createdAt || null, valueTwd: s.totals.twd, hasStockDetails: s.bySymbol != null })) })),
+    define("mystock_list_snapshots", "列出快照日期與投資資產，不含銀行存款。", schema(), async () => ({ scope: "investment", snapshots: sortedSnapshots((await getPortfolio()).snapshots).map((s) => ({ id: s.id, date: s.date, createdAt: s.createdAt || null, valueTwd: s.totals.twd, hasStockDetails: s.bySymbol != null })) })),
     define("mystock_compare_snapshots", "比較指定兩筆快照；省略 ID 時比較最新兩筆。總額歷史不推算單股股數；變化不等於報酬。", schema({ startId: string, endId: string }), async ({ startId, endId }) => compareSnapshots((await getPortfolio()).snapshots, startId, endId)),
     define("mystock_preview_adjustment", "預覽一筆持股加碼或減碼，打開確認視窗。須使用查詢取得的 holdingId；不儲存，必須由使用者在網頁確認。", schema({ holdingId: string, direction: { enum: ["increase", "decrease"], type: "string" }, amount: { type: "number", exclusiveMinimum: 0 } }, ["holdingId", "direction", "amount"]), async (args) => {
       const portfolio = await getPortfolio();

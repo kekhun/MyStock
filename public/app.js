@@ -1,6 +1,8 @@
+import { withAssets, updateDeposits, assetSnapshot, isBond, timelinePoints, validateDeposits } from "./assets.js";
 import { applyImport, escapeHtml } from "./import-core.js";
 import { setupImporter } from "./import-ui.js";
-import { registerSiteTools } from "./site-tools.js";
+import { registerSiteTools } from "./site-tools.js?v=deposits1";
+import { setupDeposits } from "./deposits.js";
 import { brokerAccountLabel } from "./stock-plan.js";
 
 const currency = {
@@ -26,6 +28,7 @@ let selectedPeriod = "all";
 let allocationView = "current";
 let selectedAllocationSnapshotId = "";
 let supabaseClient = null;
+let activeUserId = null;
 let timelineInteraction = null;
 
 const documentNames = ["holdings", "categories", "prices", "snapshots", "settings"];
@@ -81,7 +84,7 @@ function normalizeSupabaseUrl(url) {
 function setStatus(message, strong = "") {
   const status = $("#status");
   if (!status) return;
-  status.innerHTML = strong ? `<strong>${strong}</strong> ${message}` : message;
+  status.textContent = [strong, message].filter(Boolean).join(" ");
 }
 
 async function api(path, options = {}) {
@@ -129,7 +132,7 @@ function addAmount(target, key, amount) {
   target[key] = (target[key] || 0) + amount;
 }
 
-function buildPortfolio({ holdings, categories, prices, snapshots, settings }) {
+function buildPortfolio({ holdings, categories, prices, snapshots, settings, deposits }) {
   const activeCategories = categories.filter((category) => !category.archived).sort((a, b) => a.order - b.order);
   const categoryMap = new Map(categories.map((category) => [category.id, category]));
   const activeHoldings = holdings.filter((holding) => !holding.archived);
@@ -197,7 +200,7 @@ function buildPortfolio({ holdings, categories, prices, snapshots, settings }) {
     }))
     .sort((a, b) => b.valueTwd - a.valueTwd);
 
-  return {
+  return withAssets({
     holdings: valuedHoldings,
     archivedHoldings: holdings.filter((holding) => holding.archived),
     categories: activeCategories,
@@ -207,39 +210,11 @@ function buildPortfolio({ holdings, categories, prices, snapshots, settings }) {
     settings: { ...settings, alphaVantageApiKey: settings.alphaVantageApiKey ? "********" : "" },
     totals,
     allocationRows,
-  };
+  }, deposits);
 }
 
 function createSnapshot(portfolio) {
-  const date = new Date();
-  const bySymbol = {};
-  for (const symbol of Object.values(portfolio.totals.bySymbol)) {
-    bySymbol[symbol.symbol] = {
-      symbol: symbol.symbol,
-      shares: symbol.shares,
-      price: symbol.price,
-      currency: symbol.currency,
-      valueNative: symbol.valueNative,
-      valueTwd: symbol.valueTwd,
-      brokers: symbol.brokers,
-      categoryId: symbol.categoryId,
-    };
-  }
-  return {
-    id: makeId("snapshot"),
-    date: date.toISOString().slice(0, 10),
-    createdAt: date.toISOString(),
-    source: "manual",
-    totals: {
-      twd: portfolio.totals.twd,
-      usdNative: portfolio.totals.usdNative,
-      twdNative: portfolio.totals.twdNative,
-      byCategory: portfolio.totals.byCategory,
-      byBroker: portfolio.totals.byBroker,
-      byMarket: portfolio.totals.byMarket,
-    },
-    bySymbol,
-  };
+  return assetSnapshot(portfolio, makeId("snapshot"));
 }
 
 function shortProviderMessage(message = "") {
@@ -590,6 +565,9 @@ async function refreshPrices({ holdings, prices, settings, force = false }) {
 function getSupabase() {
   if (!supabaseClient) {
     supabaseClient = window.supabase.createClient(supabaseConfig.supabaseUrl, supabaseConfig.supabaseAnonKey);
+    supabaseClient.auth.onAuthStateChange((_event, session) => {
+      if (activeUserId && session?.user.id !== activeUserId) window.location.reload();
+    });
   }
   return supabaseClient;
 }
@@ -599,6 +577,8 @@ async function requireSupabaseSession() {
   const { data, error } = await client.auth.getSession();
   if (error) throw error;
   if (!data.session) throw new Error("請先登入 Supabase");
+  activeUserId ??= data.session.user.id;
+  if (data.session.user.id !== activeUserId) throw new Error("登入帳戶已變更，請重新整理。");
   return data.session;
 }
 
@@ -650,6 +630,7 @@ async function readSupabaseDocuments() {
   if (error) throw error;
   const docs = Object.fromEntries((data || []).map((row) => [row.name, row.value]));
   return {
+    deposits: docs.deposits ?? [],
     holdings: docs.holdings || [],
     categories: docs.categories || [{ id: "uncategorized", name: "未分類", color: "#64748b", order: 99, archived: false }],
     prices: docs.prices || { fx: { USDTWD: { rate: 0, asOf: null, source: "missing" } }, quotes: {}, messages: [] },
@@ -669,6 +650,7 @@ async function writeSupabaseDocument(name, value) {
 
 async function writeSupabaseDocuments(docs) {
   for (const name of documentNames) await writeSupabaseDocument(name, docs[name]);
+  if (Object.hasOwn(docs, "deposits")) await writeSupabaseDocument("deposits", docs.deposits);
 }
 
 async function supabaseApi(path, options = {}) {
@@ -700,6 +682,12 @@ async function supabaseApi(path, options = {}) {
     const snapshots = [...docs.snapshots, createSnapshot(portfolio)];
     await writeSupabaseDocument("snapshots", snapshots);
     return { ...buildPortfolio({ ...docs, snapshots }), meta: { storage: "supabase", authEnabled: true } };
+  }
+  const depositPath = path.match(/^\/api\/deposits\/([a-zA-Z0-9-]+)$/);
+  if ((method === "POST" && path === "/api/deposits") || (method === "PATCH" && depositPath)) {
+    const next = updateDeposits(docs.deposits, depositPath?.[1], body, makeId);
+    await writeSupabaseDocument("deposits", next);
+    return { ok: true };
   }
   if (method === "POST" && path === "/api/holdings/import") {
     const holdings = applyImport(docs.holdings, docs.categories, body.changes, makeId);
@@ -744,6 +732,7 @@ async function supabaseApi(path, options = {}) {
     const next = {
       id: makeId("category"),
       name: body.name?.trim() || "新分類",
+      assetType: body.assetType === "bond" ? "bond" : "stock",
       color: body.color || "#64748b",
       order: Number(body.order || docs.categories.length + 1),
       archived: false,
@@ -777,6 +766,7 @@ async function supabaseApi(path, options = {}) {
 function render() {
   renderStatus();
   renderKpis();
+  depositsUI.render(state);
   renderSelectors();
   renderHoldings();
   renderCategories();
@@ -807,22 +797,23 @@ function renderUpdateDetails() {
     <summary>查看價格更新明細</summary>
     <div class="update-detail-list">
       ${details
-        .map((item) => `<div class="update-detail ${item.level}"><strong>${item.symbol}</strong><span>${item.message}</span></div>`)
+        .map((item) => `<div class="update-detail ${escapeHtml(item.level)}"><strong>${escapeHtml(item.symbol)}</strong><span>${escapeHtml(item.message)}</span></div>`)
         .join("")}
     </div>
   </details>`;
 }
 
 function renderKpis() {
-  const updatedQuotes = state.holdings.filter((holding) => holding.priceSource !== "missing").length;
-  $("#kpis").innerHTML = [
-    ["總資產", moneyWhole(state.totals.twd, "TWD")],
-    ["美元資產", moneyWhole(state.totals.usdNative, "USD")],
-    ["台幣資產", moneyWhole(state.totals.twdNative, "TWD")],
-    ["追蹤持股", `${state.holdings.length} 筆 / ${updatedQuotes} 筆有價格`],
-  ]
-    .map(([label, value]) => `<div class="kpi"><span>${label}</span><strong>${value}</strong></div>`)
-    .join("");
+  const quoted = state.holdings.filter(h => h.priceSource !== "missing").length;
+  const t = state.totals;
+  const amounts = [
+    ["總資產", t.totalAssetsTwd], ["股票", t.stockTwd], ["債券", t.bondTwd],
+    ["活存", t.demandTwd], ["定存", t.termTwd],
+  ];
+  $("#kpis").innerHTML = amounts.map(([label, amount]) =>
+    `<div class="kpi"><span>${label}</span><strong>${amount == null ? "缺少匯率" : moneyWhole(amount)}</strong></div>`
+  ).join("");
+  $("#portfolioDetail").textContent = `投資部位　美元 ${moneyWhole(t.usdNative, "USD")} · 台幣 ${moneyWhole(t.twdNative)} · ${quoted} / ${state.holdings.length} 筆有報價`;
 }
 
 function categoryName(id) {
@@ -830,7 +821,8 @@ function categoryName(id) {
 }
 
 function categoryColor(id) {
-  return state.allCategories.find((category) => category.id === id)?.color || "#64748b";
+  const color = state.allCategories.find((category) => category.id === id)?.color;
+  return /^#[0-9a-f]{6}$/i.test(color) ? color : "#64748b";
 }
 
 function renderSelectors() {
@@ -906,10 +898,10 @@ function renderCategories() {
     .map((category) => {
       const total = state.totals.byCategory[category.id] || 0;
       return `<div class="category-item">
-        <span class="swatch" style="background:${category.color}"></span>
-        <strong class="${category.archived ? "archived" : ""}">${category.name}</strong>
+        <span class="swatch" style="background:${categoryColor(category.id)}"></span>
+        <strong class="${category.archived ? "archived" : ""}">${escapeHtml(category.name)} <small>${isBond(category) ? "債券" : "股票"}</small></strong>
         <span>${money(total, "TWD")}</span>
-        <button data-edit-category="${category.id}">編輯</button>
+        <button data-edit-category="${escapeHtml(category.id)}">編輯</button>
       </div>`;
     })
     .join("");
@@ -919,20 +911,16 @@ function renderDashboard() {
   const periodSnapshots = filterSnapshotsByPeriod(state.snapshots, selectedPeriod);
   const normalizedSnapshots = periodSnapshots.map(normalizeSnapshot);
   const fullSnapshots = normalizedSnapshots.filter((snapshot) => snapshot.totals?.byCategory || snapshot.totals?.byBroker || snapshot.totals?.byMarket);
-  const timeline = periodSnapshots.map((snapshot) => ({
-    label: snapshot.date,
-    time: snapshotTimestamp(snapshot),
-    value: snapshot.totals?.twd || 0,
-    snapshot,
-  }));
-  renderTimelineSummary(timeline);
+  const scope = $("#timelineScope").value;
+  const timeline = timelinePoints(periodSnapshots, scope);
+  renderTimelineSummary(timeline, periodSnapshots, scope);
   const timelineMeta = drawLineChart($("#timelineChart"), timeline, {
     color: "#1f6feb",
-    label: "總資產",
+    label: scope === "investment" ? "投資資產" : "含存款總資產",
     formatter: (value) => money(value, "TWD"),
   });
   setupTimelineTooltip(timeline, timelineMeta);
-  renderSnapshotList(timeline);
+  renderSnapshotList(timeline, scope);
   const allocationTotals = renderAllocationControls(fullSnapshots);
   drawDonutChart(
     $("#categoryChart"),
@@ -959,7 +947,7 @@ function renderAllocationControls(fullSnapshots) {
   snapshotSelect.innerHTML = fullSnapshots
     .slice()
     .reverse()
-    .map((snapshot) => `<option value="${snapshot.id}">${snapshot.date}</option>`)
+    .map((snapshot) => `<option value="${escapeHtml(snapshot.id)}">${escapeHtml(snapshot.date)}</option>`)
     .join("");
   snapshotSelect.value = selectedAllocationSnapshotId;
   snapshotSelect.hidden = allocationView !== "snapshot";
@@ -1014,16 +1002,26 @@ function filterSnapshotsByPeriod(snapshots, period) {
   return snapshots.filter((snapshot) => new Date(`${snapshot.date}T00:00:00`) >= cutoff);
 }
 
-function renderTimelineSummary(points) {
+function renderTimelineSummary(points, snapshots, scope) {
+  const summary = $("#timelineSummary");
+  const note = $("#historyNote");
+  const excluded = snapshots.filter(s => !s.includesDeposits).length;
+  note.hidden = !excluded;
+  note.textContent = `期間內有 ${excluded} 筆快照未包含銀行存款，僅列入投資資產比較。`;
+  const title = scope === "investment" ? "投資資產" : "含存款總資產";
   if (!points.length) {
-    $("#timelineSummary").textContent = "尚無快照資料。按「儲存快照」後，時間軸會記錄當下總資產。";
+    summary.textContent = `這段期間尚無${title}快照。`;
     return;
   }
   const first = points[0];
   const last = points.at(-1);
+  if (points.length === 1) {
+    summary.textContent = `${last.label} · ${title} ${money(last.value)}，只有一筆快照，尚無可比較的變化。`;
+    return;
+  }
   const change = last.value - first.value;
-  const changePct = first.value ? change / first.value : 0;
-  $("#timelineSummary").textContent = `${first.label} 到 ${last.label}，變化 ${money(change, "TWD")}（${percent.format(changePct)}），共 ${points.length} 筆快照。X 軸依實際時間間隔，Y 軸依目前區間調整。`;
+  const ratio = first.value ? `（${percent.format(change / first.value)}）` : "";
+  summary.textContent = `${first.label} 到 ${last.label}，${title}變化 ${money(change)}${ratio}，共 ${points.length} 筆快照。`;
 }
 
 function snapshotTimestamp(snapshot) {
@@ -1040,6 +1038,7 @@ function setupTimelineTooltip(points, meta) {
     timelineInteraction.abort();
     timelineInteraction = null;
   }
+  tooltip.hidden = true;
   if (!points.length || !meta?.positions?.length) {
     tooltip.hidden = true;
     return;
@@ -1061,12 +1060,14 @@ function setupTimelineTooltip(points, meta) {
     const change = previous ? point.value - previous.value : 0;
     const changeClass = change > 0 ? "positive" : change < 0 ? "negative" : "";
     const totals = normalizeSnapshot(point.snapshot || {}).totals || {};
-    tooltip.innerHTML = `<span class="tooltip-date">${point.label}</span>
+    const parts = $("#timelineScope").value === "total"
+      ? [["投資", totals.twd], ["活存", totals.demandTwd], ["定存", totals.termTwd]]
+      : [["美股", totals.byMarket?.["美股"]], ["台股", totals.byMarket?.["台股"]]];
+    tooltip.innerHTML = `<span class="tooltip-date">${escapeHtml(point.label)}${point.snapshot.includesDeposits ? "" : " · 未含存款"}</span>
       <strong class="tooltip-value">${money(point.value, "TWD")}</strong>
       <div class="tooltip-grid">
         <span>較前次</span><strong class="${changeClass}">${previous ? money(change, "TWD") : "第一筆"}</strong>
-        <span>美股</span><strong>${money(totals.byMarket?.["美股"] || 0, "TWD")}</strong>
-        <span>台股</span><strong>${money(totals.byMarket?.["台股"] || 0, "TWD")}</strong>
+        ${parts.map(([label, value]) => `<span>${label}</span><strong>${value == null ? "未記錄" : money(value)}</strong>`).join("")}
       </div>`;
     const tooltipWidth = tooltip.offsetWidth || 220;
     const left = Math.max(tooltipWidth / 2 + 8, Math.min(rect.width - tooltipWidth / 2 - 8, nearest.x));
@@ -1104,10 +1105,11 @@ function setupTimelineTooltip(points, meta) {
   );
 }
 
-function renderSnapshotList(points) {
+function renderSnapshotList(points, scope) {
   const recent = points.slice(-4).reverse();
   $("#snapshotList").innerHTML = recent
-    .map((point) => `<div class="snapshot-item"><span>${point.label}</span><strong>${money(point.value, "TWD")}</strong></div>`)
+    .map(({ label, value, snapshot }) => `<div class="snapshot-item"><span>${escapeHtml(label)}${snapshot.includesDeposits ? "" : " · 未含存款"}</span>
+      <strong>${money(value)}</strong>${scope === "total" ? `<small>活存 ${money(snapshot.totals.demandTwd)} · 定存 ${money(snapshot.totals.termTwd)}</small>` : ""}</div>`)
     .join("");
 }
 
@@ -1129,19 +1131,19 @@ function renderPeriodBreakdown(snapshots) {
   }
   const comparisonNote =
     fullSnapshots.length === 1
-      ? `<p class="empty-note">目前只有 1 筆完整快照，先顯示目前分布；累積第 2 筆後，這裡會顯示期間變化。</p>`
-      : "";
+      ? `<p class="empty-note">${escapeHtml(start.date)} 只有一筆投資明細，尚無可比較的變化。</p>`
+      : `<p class="allocation-context">${escapeHtml(start.date)} 到 ${escapeHtml(end.date)} · 不含銀行存款</p>`;
   const groups = [
     ["分類", "byCategory", categoryName],
     ["券商", "byBroker", brokerAccountLabel],
     ["市場", "byMarket", (label) => label],
   ];
   $("#periodBreakdown").innerHTML = comparisonNote + groups
-    .map(([title, key, labeler]) => renderChangeGroup(title, start.totals?.[key] || {}, end.totals?.[key] || {}, labeler))
+    .map(([title, key, labeler]) => renderChangeGroup(title, start.totals?.[key] || {}, end.totals?.[key] || {}, labeler, start !== end))
     .join("");
 }
 
-function renderChangeGroup(title, startValues, endValues, labeler) {
+function renderChangeGroup(title, startValues, endValues, labeler, comparable) {
   const keys = [...new Set([...Object.keys(startValues), ...Object.keys(endValues)])];
   if (!keys.length) return `<div class="change-group"><h3>${title}</h3><p class="empty-note">尚無完整快照資料</p></div>`;
   const rows = keys
@@ -1159,7 +1161,7 @@ function renderChangeGroup(title, startValues, endValues, labeler) {
       .map((row) => `<div class="change-row">
         <span>${escapeHtml(row.label)}</span>
         <strong>${money(row.end, "TWD")}</strong>
-        <em class="${row.change >= 0 ? "positive" : "negative"}">${row.change >= 0 ? "+" : ""}${money(row.change, "TWD")}</em>
+        ${comparable ? `<em class="${row.change >= 0 ? "positive" : "negative"}">${row.change >= 0 ? "+" : ""}${money(row.change, "TWD")}</em>` : ""}
       </div>`)
       .join("")}
   </div>`;
@@ -1172,12 +1174,12 @@ function renderConcentration() {
       <div class="concentration-symbol">
         <span class="concentration-rank">${index + 1}</span>
         <div>
-          <strong>${row.symbol}</strong>
-          <span>${row.categoryName}</span>
+          <strong>${escapeHtml(row.symbol)}</strong>
+          <span>${escapeHtml(row.categoryName)}</span>
         </div>
       </div>
       <div class="concentration-track">
-        <div class="concentration-fill" style="width:${Math.max(2, row.weight * 100)}%;background:${row.categoryColor || palette(index)}"></div>
+        <div class="concentration-fill" style="width:${Math.max(2, row.weight * 100)}%;background:${categoryColor(row.categoryId)}"></div>
       </div>
       <div class="concentration-value">
         <strong>${money(row.valueTwd, "TWD")}</strong>
@@ -1250,7 +1252,8 @@ function downloadJson(filename, value) {
 
 function currentBackupData() {
   return {
-    holdings: state.holdings.map(({ price, priceAsOf, priceSource, valueNative, valueTwd, ...holding }) => holding),
+    holdings: [...state.holdings.map(({ price, priceAsOf, priceSource, valueNative, valueTwd, ...holding }) => holding), ...state.archivedHoldings],
+    deposits: state.deposits,
     categories: state.allCategories,
     prices: state.prices,
     snapshots: state.snapshots,
@@ -1259,6 +1262,7 @@ function currentBackupData() {
 }
 
 function validateBackupData(data) {
+  if (Object.hasOwn(data, "deposits")) data.deposits = validateDeposits(data.deposits);
   for (const name of documentNames) {
     if (!(name in data)) throw new Error(`備份檔缺少 ${name}`);
   }
@@ -1689,6 +1693,7 @@ function fillCategoryForm(category = {}) {
   form.id.value = category.id || "";
   form.name.value = category.name || "";
   form.color.value = category.color || "#64748b";
+  form.assetType.value = isBond(category) ? "bond" : "stock";
   form.order.value = category.order ?? 10;
   form.archived.checked = Boolean(category.archived);
   $("#categoryFormTitle").textContent = category.id ? "編輯分類" : "新增分類";
@@ -1747,10 +1752,18 @@ $("#refreshPrices").addEventListener("click", async () => {
   }
 });
 
-$("#saveSnapshot").addEventListener("click", async () => {
-  state = await api("/api/snapshots", { method: "POST" });
-  render();
-  setStatus("已儲存一筆手動快照。");
+$("#saveSnapshot").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    state = await api("/api/snapshots", { method: "POST" });
+    render();
+    setStatus(state.snapshots.at(-1).includesDeposits ? "已儲存投資與存款快照。" : "已儲存投資快照，尚未記錄銀行存款。");
+  } catch (error) {
+    setStatus(error.message, "快照儲存失敗");
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $("#logoutButton").addEventListener("click", async () => {
@@ -1821,20 +1834,22 @@ $("#exportBackup").addEventListener("click", async () => {
 });
 
 $("#importBackup").addEventListener("change", async (event) => {
-  const file = event.currentTarget.files?.[0];
+  const input = event.currentTarget;
+  const file = input.files?.[0];
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
     validateBackupData(data);
-    if (!confirm("匯入會覆蓋目前雲端資料，確定繼續？")) return;
     if (!supabaseEnabled) throw new Error("完整匯入目前只支援 Supabase 雲端版。");
+    const bankNotice = Object.hasOwn(data, "deposits") ? "目前存款也會被取代。" : "舊備份未含存款，會保留目前存款。";
+    if (!confirm(`匯入會覆蓋雲端投資資料與所有歷史快照。${bankNotice}確定繼續？`)) return;
     await writeSupabaseDocuments(data);
     await load();
     setStatus("完整備份已匯入 Supabase。");
   } catch (error) {
     setStatus(error.message, "匯入失敗");
   } finally {
-    event.currentTarget.value = "";
+    input.value = "";
   }
 });
 
@@ -1843,6 +1858,7 @@ $("#resetCategoryForm").addEventListener("click", () => fillCategoryForm());
 $("#newHolding").addEventListener("click", () => fillHoldingForm());
 $("#newCategory").addEventListener("click", () => fillCategoryForm());
 $("#stockSelect").addEventListener("change", renderStockDetail);
+$("#timelineScope").addEventListener("change", renderDashboard);
 $$(".period-button").forEach((button) => {
   button.addEventListener("click", () => {
     selectedPeriod = button.dataset.period;
@@ -1866,6 +1882,7 @@ window.addEventListener("resize", () => {
   renderStockDetail();
 });
 
+const depositsUI = setupDeposits({ api, load, money, number });
 const importer = setupImporter({
   getPortfolio: () => state,
   refreshPortfolio: load,

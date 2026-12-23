@@ -1,3 +1,4 @@
+import { withAssets, updateDeposits, assetSnapshot } from "./public/assets.js";
 import http from "node:http";
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -50,6 +51,7 @@ async function readForm(req) {
 function jsonResponse(res, status, payload, headers = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
+    "cache-control": "no-store",
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
     ...headers,
@@ -67,6 +69,7 @@ function textResponse(res, status, body, contentType = "text/plain; charset=utf-
 
 function downloadResponse(res, status, body, filename, contentType) {
   res.writeHead(status, {
+    "cache-control": "no-store",
     "content-type": contentType,
     "content-length": Buffer.byteLength(body),
     "content-disposition": `attachment; filename="${filename}"`,
@@ -240,7 +243,7 @@ function addAmount(target, key, amount) {
   target[key] = (target[key] || 0) + amount;
 }
 
-export function buildPortfolio({ holdings, categories, prices, snapshots, settings }) {
+export function buildPortfolio({ holdings, categories, prices, snapshots, settings, deposits }) {
   const activeCategories = categories.filter((category) => !category.archived).sort((a, b) => a.order - b.order);
   const categoryMap = new Map(categories.map((category) => [category.id, category]));
   const activeHoldings = holdings.filter((holding) => !holding.archived);
@@ -292,7 +295,7 @@ export function buildPortfolio({ holdings, categories, prices, snapshots, settin
     }))
     .sort((a, b) => b.valueTwd - a.valueTwd);
 
-  return {
+  return withAssets({
     holdings: valuedHoldings,
     archivedHoldings: holdings.filter((holding) => holding.archived),
     categories: activeCategories,
@@ -302,40 +305,11 @@ export function buildPortfolio({ holdings, categories, prices, snapshots, settin
     settings: { ...settings, alphaVantageApiKey: settings.alphaVantageApiKey ? "********" : "" },
     totals,
     allocationRows,
-  };
+  }, deposits);
 }
 
 function createSnapshot(portfolio) {
-  const date = new Date();
-  const isoDate = date.toISOString().slice(0, 10);
-  const bySymbol = {};
-  for (const symbol of Object.values(portfolio.totals.bySymbol)) {
-    bySymbol[symbol.symbol] = {
-      symbol: symbol.symbol,
-      shares: symbol.shares,
-      price: symbol.price,
-      currency: symbol.currency,
-      valueNative: symbol.valueNative,
-      valueTwd: symbol.valueTwd,
-      brokers: symbol.brokers,
-      categoryId: symbol.categoryId,
-    };
-  }
-  return {
-    id: makeId("snapshot"),
-    date: isoDate,
-    createdAt: date.toISOString(),
-    source: "manual",
-    totals: {
-      twd: portfolio.totals.twd,
-      usdNative: portfolio.totals.usdNative,
-      twdNative: portfolio.totals.twdNative,
-      byCategory: portfolio.totals.byCategory,
-      byBroker: portfolio.totals.byBroker,
-      byMarket: portfolio.totals.byMarket,
-    },
-    bySymbol,
-  };
+  return assetSnapshot(portfolio, makeId("snapshot"));
 }
 
 async function fetchAlphaQuote(symbol, apiKey) {
@@ -738,14 +712,15 @@ function toCsv(portfolio) {
 }
 
 async function loadPortfolioData() {
-  const [holdings, categories, prices, snapshots, settings] = await Promise.all([
+  const [holdings, categories, prices, snapshots, settings, deposits] = await Promise.all([
     readJson("holdings"),
     readJson("categories"),
     readJson("prices"),
     readJson("snapshots"),
     readJson("settings"),
+    readJson("deposits"),
   ]);
-  return { holdings, categories, prices, snapshots, settings };
+  return { holdings, categories, prices, snapshots, settings, deposits };
 }
 
 async function handleApi(req, res, pathname) {
@@ -765,9 +740,25 @@ async function handleApi(req, res, pathname) {
   if (req.method === "POST" && pathname === "/api/snapshots") {
     const data = await loadPortfolioData();
     const portfolio = buildPortfolio(data);
+    if (portfolio.totals.totalAssetsTwd == null) return jsonResponse(res, 422, { error: "缺少美元匯率，請更新價格後再儲存快照" });
     const snapshots = [...data.snapshots, createSnapshot(portfolio)];
     await writeJson("snapshots", snapshots);
     return jsonResponse(res, 201, buildPortfolio({ ...data, snapshots }));
+  }
+
+  const depositPath = pathname.match(/^\/api\/deposits\/([a-zA-Z0-9-]+)$/);
+  if ((req.method === "POST" && pathname === "/api/deposits") || (req.method === "PATCH" && depositPath)) {
+    if (req.headers["content-type"]?.split(";")[0] !== "application/json") return jsonResponse(res, 415, { error: "請使用 JSON" });
+    const body = await readBody(req);
+    const rows = await readJson("deposits");
+    let next;
+    try {
+      next = updateDeposits(rows, depositPath?.[1], body, makeId);
+    } catch (error) {
+      return jsonResponse(res, 400, { error: error.message });
+    }
+    await writeJson("deposits", next);
+    return jsonResponse(res, depositPath ? 200 : 201, { ok: true });
   }
 
   if (req.method === "POST" && pathname === "/api/holdings/import") {
@@ -828,6 +819,7 @@ async function handleApi(req, res, pathname) {
     const next = {
       id: makeId("category"),
       name: body.name?.trim() || "新分類",
+      assetType: body.assetType === "bond" ? "bond" : "stock",
       color: body.color || "#64748b",
       order: Number(body.order || categories.length + 1),
       archived: false,
@@ -907,7 +899,7 @@ export function createServer() {
       }
       const authHandled = await handleAuth(req, res, url.pathname);
       if (authHandled !== false) return;
-      if (!isAuthenticated(req) && !isPublicAsset(url.pathname)) {
+      if (!isAuthenticated(req) && (url.pathname.startsWith("/api/") || !isPublicAsset(url.pathname))) {
         if (url.pathname.startsWith("/api/")) return jsonResponse(res, 401, { error: "請先登入" });
         return redirectResponse(res, "/login");
       }

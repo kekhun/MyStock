@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MyStock 部位追蹤</title>
-    <link rel="stylesheet" href="styles.css?v=20261009-import-tools-1" />
+    <link rel="stylesheet" href="styles.css?v=deposits1" />
   </head>
   <body>
     <header class="topbar">
@@ -25,10 +25,12 @@
       <section class="update-details" id="updateDetails"></section>
 
       <section class="kpis" id="kpis"></section>
+      <div class="portfolio-detail" id="portfolioDetail"></div>
 
       <nav class="tabs" aria-label="主要頁籤">
         <button class="tab active" data-tab="dashboard">總覽</button>
         <button class="tab" data-tab="holdings">持股</button>
+        <button class="tab" data-tab="deposits">現金與存款</button>
         <button class="tab" data-tab="import">匯入</button>
         <button class="tab" data-tab="categories">分類</button>
         <button class="tab" data-tab="stock">單一股票</button>
@@ -39,7 +41,13 @@
         <div class="dashboard-grid">
           <section class="panel wide">
             <div class="panel-title">
-              <h2>資產時間軸</h2>
+              <div class="timeline-heading">
+                <h2>資產時間軸</h2>
+                <select aria-label="資產範圍" id="timelineScope">
+                  <option value="investment">投資資產</option>
+                  <option value="total">含存款總資產</option>
+                </select>
+              </div>
               <div class="period-controls" aria-label="時間範圍">
                 <button class="period-button active" data-period="all" type="button">全部</button>
                 <button class="period-button" data-period="ytd" type="button">今年</button>
@@ -48,6 +56,7 @@
               </div>
             </div>
             <div id="timelineSummary" class="timeline-summary"></div>
+            <p class="history-note" id="historyNote" hidden></p>
             <div class="chart-shell" id="timelineChartShell">
               <canvas id="timelineChart" height="220"></canvas>
               <div id="timelineTooltip" class="chart-tooltip" hidden></div>
@@ -57,7 +66,7 @@
           <section class="panel wide allocation-controls">
             <div class="panel-title">
               <div>
-                <h2>部位配置</h2>
+                <h2>投資部位配置</h2>
                 <p id="allocationContext" class="allocation-context"></p>
               </div>
               <div class="allocation-control-group">
@@ -82,15 +91,61 @@
             <canvas id="marketChart" height="240"></canvas>
           </section>
           <section class="panel">
-            <h2>期間變化</h2>
+            <h2>投資部位期間變化</h2>
             <div id="periodBreakdown" class="period-breakdown"></div>
           </section>
           <section class="panel wide">
-            <h2>集中度</h2>
+            <h2>投資部位集中度</h2>
             <div id="concentration"></div>
           </section>
         </div>
       </section>
+
+      <section id="deposits" class="tab-panel">
+        <section class="panel">
+          <div class="panel-title deposit-heading">
+            <div>
+              <h2>現金與存款</h2>
+              <p id="depositSummary" class="allocation-context"></p>
+            </div>
+            <button type="button" id="newDeposit" class="primary">新增存款</button>
+          </div>
+          <p id="depositStatus" role="status" hidden></p>
+          <div id="depositRows"></div>
+          <details id="inactiveDeposits" hidden>
+            <summary>已停用的存款</summary>
+            <div id="inactiveRows"></div>
+          </details>
+        </section>
+      </section>
+      <dialog id="depositDialog" class="adjust-dialog" aria-labelledby="depositTitle">
+        <form id="depositForm" class="edit-form" autocomplete="off">
+          <div class="dialog-title wide">
+            <h2 id="depositTitle">新增存款</h2>
+            <button type="button" class="icon-button" id="closeDeposit" aria-label="關閉">&times;</button>
+          </div>
+          <label class="wide">銀行名稱或簡稱
+            <input name="bank" maxlength="48" list="bankNames" placeholder="不需填寫帳號" required autofocus />
+            <datalist id="bankNames"></datalist>
+          </label>
+          <label>種類
+            <select name="type"><option value="demand">活存</option><option value="term">定存</option></select>
+          </label>
+          <label>幣別
+            <select name="currency"><option value="TWD">台幣 TWD</option><option value="USD">美元 USD</option></select>
+          </label>
+          <label>餘額（原幣）<input name="balance" inputmode="decimal" type="number" min="0" max="999999999999" step="0.01" required /></label>
+          <label>資料更新日期<input name="asOf" type="date" required /></label>
+          <label>年利率（%）<input name="rate" type="number" min="0" max="100" step="0.00001" inputmode="decimal" placeholder="選填" /></label>
+          <label id="maturityField" hidden>到期日（選填）<input name="maturity" type="date" /></label>
+          <div class="wide" id="depositPreview"></div>
+          <p id="depositError" role="alert" class="wide adjust-error" hidden></p>
+          <div class="wide dialog-actions">
+            <button type="button" id="cancelDeposit">取消</button>
+            <button type="submit" class="primary">儲存存款</button>
+          </div>
+        </form>
+      </dialog>
 
       <section id="holdings" class="tab-panel">
         <section class="panel">
@@ -221,6 +276,7 @@
             <input type="hidden" name="id" />
             <label>名稱 <input name="name" required /></label>
             <label>顏色 <input name="color" type="color" value="#64748b" /></label>
+            <label>資產類型<select name="assetType"><option value="stock">股票</option><option value="bond">債券</option></select></label>
             <label>排序 <input name="order" type="number" step="1" value="10" /></label>
             <label class="checkbox"><input name="archived" type="checkbox" /> 停用分類</label>
             <div class="form-actions">
@@ -277,6 +333,6 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js?v=20260517-supabase-url-fix"></script>
-    <script src="app.js?v=20261009-stock-plan-1" type="module"></script>
+    <script src="app.js?v=deposits1" type="module"></script>
   </body>
 </html>
