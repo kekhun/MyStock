@@ -9,7 +9,7 @@ const artifacts = process.env.MYSTOCK_TEST_ARTIFACTS;
 if (artifacts) await mkdir(artifacts, { recursive: true });
 const browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}) });
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 920 }, hasTouch: true });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.stack));
@@ -50,7 +50,7 @@ try {
       if (file === "config.js") return route.fulfill({ contentType: "text/javascript",
         body: 'window.MYSTOCK_CONFIG={supabaseUrl:"https://testing.supabase.co",supabaseAnonKey:"test-public"}' });
       if (live) return route.continue();
-      if (/^[\w.-]+\.(js|css|html)$/.test(file)) return route.fulfill({ path: path.resolve("public", file) });
+      if (/^(vendor\/lucide\/icons\/)?[\w.-]+\.(js|css|html|svg)$/.test(file)) return route.fulfill({ path: path.resolve("public", file) });
     }
     errors.push("Unexpected request " + u.hostname + u.pathname);
     return route.abort();
@@ -125,6 +125,8 @@ try {
   await wait("#kpis", "9,400");
   assert.equal(docs.snapshots[2].deposits[1].balance, 100);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  const { checkCharts } = await import("./allocation-browser.mjs");
+  await checkCharts(page, docs, shot);
   assert.deepEqual(errors, []);
   console.log("Passed", live ? "Pages" : "local assets", "with mocked auth, data & FX. CRUD, old restore, history, totals, mobile.");
 } finally {

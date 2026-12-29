@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MyStock 部位追蹤</title>
     <link rel="stylesheet" href="styles.css?v=deposits1" />
+    <link rel="stylesheet" href="allocation.css" />
   </head>
   <body>
     <header class="topbar">
@@ -78,14 +79,8 @@
               </div>
             </div>
           </section>
-          <section class="panel">
-            <h2 id="categoryChartTitle">分類配置</h2>
-            <canvas id="categoryChart" height="240"></canvas>
-          </section>
-          <section class="panel">
-            <h2 id="brokerChartTitle">券商配置</h2>
-            <canvas id="brokerChart" height="240"></canvas>
-          </section>
+          <section class="panel allocation-panel" id="categoryChart" aria-label="分類配置"></section>
+          <section class="panel allocation-panel" id="brokerChart" aria-label="券商配置"></section>
           <section class="panel">
             <h2 id="marketChartTitle">台股 / 美股分布</h2>
             <canvas id="marketChart" height="240"></canvas>
@@ -100,6 +95,8 @@
           </section>
         </div>
       </section>
+
+      <dialog id="allocationDialog" aria-labelledby="allocationTitle"></dialog>
 
       <section id="deposits" class="tab-panel">
         <section class="panel">
@@ -333,6 +330,6 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js?v=20260517-supabase-url-fix"></script>
-    <script src="app.js?v=deposits1" type="module"></script>
+    <script src="app.js?v=allocation1" type="module"></script>
   </body>
 </html>

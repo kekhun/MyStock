@@ -1,9 +1,10 @@
-import { withAssets, updateDeposits, assetSnapshot, isBond, timelinePoints, validateDeposits } from "./assets.js";
+import { withAssets, updateDeposits, assetSnapshot, isBond, timelinePoints, validateDeposits } from "./assets.js?v=allocation1";
 import { applyImport, escapeHtml } from "./import-core.js";
 import { setupImporter } from "./import-ui.js";
 import { registerSiteTools } from "./site-tools.js?v=deposits1";
 import { setupDeposits } from "./deposits.js";
 import { brokerAccountLabel } from "./stock-plan.js";
+import { setupAllocationCharts } from "./allocation.js";
 
 const currency = {
   TWD: new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 0 }),
@@ -921,25 +922,19 @@ function renderDashboard() {
   });
   setupTimelineTooltip(timeline, timelineMeta);
   renderSnapshotList(timeline, scope);
-  const allocationTotals = renderAllocationControls(fullSnapshots);
-  drawDonutChart(
-    $("#categoryChart"),
-    Object.entries(allocationTotals.byCategory || {}).map(([id, value]) => ({ label: categoryName(id), value, color: categoryColor(id) }))
-  );
-  drawDonutChart(
-    $("#brokerChart"),
-    Object.entries(allocationTotals.byBroker || {}).map(([label, value], index) => ({ label: brokerAccountLabel(label), value, color: palette(index) }))
-  );
+  const snapshot = renderAllocationControls(fullSnapshots);
+  allocationCharts.render(state, snapshot);
+  const allocationTotals = snapshot?.totals ?? state.totals;
   drawDonutChart(
     $("#marketChart"),
-    Object.entries(allocationTotals.byMarket || getCurrentMarketTotals()).map(([label, value], index) => ({ label, value, color: index === 0 ? "#2563eb" : "#059669" }))
+    Object.entries(allocationTotals.byMarket || (snapshot ? {} : getCurrentMarketTotals())).map(([label, value]) => ({ label, value, color: label === "美股" ? "#2563eb" : "#059669" }))
   );
   renderPeriodBreakdown(normalizedSnapshots);
   renderConcentration();
 }
 
 function renderAllocationControls(fullSnapshots) {
-  const historicalAvailable = fullSnapshots.length >= 2;
+  const historicalAvailable = fullSnapshots.length > 0;
   if (!historicalAvailable) allocationView = "current";
   const snapshotSelect = $("#allocationSnapshotSelect");
   const selectedSnapshot = fullSnapshots.find((snapshot) => snapshot.id === selectedAllocationSnapshotId);
@@ -961,19 +956,15 @@ function renderAllocationControls(fullSnapshots) {
     const snapshot = fullSnapshots.find((item) => item.id === selectedAllocationSnapshotId) || fullSnapshots.at(-1);
     const suffix = `（${snapshot.date}）`;
     $("#allocationContext").textContent = `完整快照 ${snapshot.date}`;
-    $("#categoryChartTitle").textContent = `分類配置 ${suffix}`;
-    $("#brokerChartTitle").textContent = `券商配置 ${suffix}`;
     $("#marketChartTitle").textContent = `台股 / 美股分布 ${suffix}`;
-    return snapshot.totals;
+    return snapshot;
   }
 
   $("#allocationContext").textContent = historicalAvailable
     ? "目前部位與最新價格"
     : `目前部位與最新價格；完整快照 ${fullSnapshots.length} 筆`;
-  $("#categoryChartTitle").textContent = "分類配置（目前）";
-  $("#brokerChartTitle").textContent = "券商配置（目前）";
   $("#marketChartTitle").textContent = "台股 / 美股分布（目前）";
-  return state.totals;
+  return null;
 }
 
 function normalizeSnapshot(snapshot) {
@@ -1586,7 +1577,7 @@ function drawDonutChart(canvas, rawData) {
   ctx.fillStyle = "#172033";
   ctx.font = compact ? "600 12px system-ui" : "600 14px system-ui";
   ctx.textAlign = "left";
-  data.slice(0, 6).forEach((item, index) => {
+  data.forEach((item, index) => {
     const x = compact ? 16 + (index % 2) * ((width - 32) / 2) : width * 0.68;
     const y = compact ? height * 0.72 + Math.floor(index / 2) * 24 : 30 + index * 26;
     const label = `${item.label} ${percent.format(item.value / total)}`;
@@ -1878,10 +1869,12 @@ $("#allocationSnapshotSelect").addEventListener("change", (event) => {
   renderDashboard();
 });
 window.addEventListener("resize", () => {
+  if (!state) return;
   renderDashboard();
   renderStockDetail();
 });
 
+const allocationCharts = setupAllocationCharts({ money, categoryName, categoryColor });
 const depositsUI = setupDeposits({ api, load, money, number });
 const importer = setupImporter({
   getPortfolio: () => state,

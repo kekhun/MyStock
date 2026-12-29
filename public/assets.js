@@ -77,6 +77,13 @@ export function assetSnapshot(portfolio, id, date = new Date()) {
   const { deposits, totals, prices } = portfolio;
   if (totals.totalAssetsTwd == null) throw new Error("缺少美元匯率，請更新價格後再儲存快照");
   const { bySymbol, ...amounts } = totals;
+  // A ticker can have a different category at each broker.
+  const symbols = structuredClone(bySymbol);
+  for (const holding of portfolio.holdings) {
+    const split = symbols[holding.symbol].byCategory ??= {};
+    const id = holding.categoryId || "uncategorized";
+    split[id] = (split[id] || 0) + holding.valueTwd;
+  }
   const fx = Number(prices.fx?.USDTWD?.rate);
   return {
     id, date: date.toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" }),
@@ -85,7 +92,7 @@ export function assetSnapshot(portfolio, id, date = new Date()) {
     deposits: deposits.filter(row => !row.archived).map(row => ({ ...row, valueTwd: depositValue(row, fx) })),
     usdTwd: fx > 0 ? fx : null,
     totals: { ...amounts },
-    bySymbol: structuredClone(bySymbol),
+    bySymbol: symbols,
   };
 }
 
