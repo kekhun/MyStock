@@ -20,6 +20,7 @@ export async function checkCharts(page, docs, shot) {
   await page.click("#saveSnapshot");
   await page.waitForFunction(() => document.querySelector("#status").textContent.includes("投資與存款快照"));
   const oldId = docs.snapshots.at(-1).id;
+  docs.snapshots.unshift({ id: "legacy", date: "2024-01-01", totals: { twd: 100, byCategory: { c0: 100 } } });
   docs.holdings.reverse();
   docs.holdings[0].shares = 200;
   await page.reload();
@@ -48,7 +49,19 @@ export async function checkCharts(page, docs, shot) {
   await page.selectOption("#allocationSnapshotSelect", oldId);
   assert.equal(await color(), before);
   assert.match(await category.locator(".ring-value").innerText(), /10,150,000/);
+  const toggle = category.getByRole("switch", { name: "含存款" });
+  await toggle.check();
+  assert.match(await category.locator(".ring-value").innerText(), /10,157,400/);
+  assert.equal(await legend.locator("button").count(), 16);
+  assert.equal(await broker.locator("path").count(), 14);
+  await shot("combined-desktop");
+  await page.selectOption("#allocationSnapshotSelect", "legacy");
+  assert.equal(await toggle.isDisabled(), true);
+  assert.match(await category.innerText(), /當時未記錄存款/);
   await page.click('[data-allocation-view=current]');
+  assert.equal(await toggle.isChecked(), true);
+  assert.match(await category.locator(".ring-value").innerText(), /10,167,400/);
+  await toggle.uncheck();
   await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
   await legend.locator("button").last().waitFor();
@@ -78,6 +91,25 @@ export async function checkCharts(page, docs, shot) {
   assert.equal(await ring.locator(".is-active").count(), 0);
   await category.locator("[data-mode=bars]").tap();
   await shot("allocation-bars");
+  await category.locator(".deposit-switch").tap();
+  assert.equal(await toggle.isChecked(), true);
+  await legend.getByText("定存", { exact: true }).tap();
+  await shot("combined-bars");
+  await category.locator("[data-mode='']").tap();
+  await dialog.locator("details[open]").waitFor();
+  assert.match(await dialog.locator("details[open]").innerText(), /測試銀行乙/);
+  assert.match(await dialog.locator("details[open]").innerText(), /6,400/);
+  await dialog.locator("button").tap();
+  await category.locator("[data-mode=ring]").tap();
+  await page.reload();
+  await legend.getByText("活存", { exact: true }).waitFor();
+  assert.equal(await toggle.isChecked(), true);
+  await category.evaluate(el => el.scrollIntoView({ block: "start" }));
+  await shot("combined-mobile");
+  for (const width of [320, 360, 375, 390, 430, 940, 1280]) {
+    await page.setViewportSize({ width, height: 812 });
+    assert.ok(await category.locator(".allocation-heading").evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   console.log("Passed desktop hover, pin, 14 rows, history, color stability, touch selection, sheet, bars and persistence.");
 }

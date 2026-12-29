@@ -6,7 +6,40 @@
 }
 .allocation-heading h2, #allocationDialog h2 { margin: 0; font-size: 17px; }
 .allocation-heading small { color: var(--muted); font-size: 13px; }
+.deposit-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  min-height: 40px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.deposit-switch input {
+  appearance: none;
+  margin: 0;
+  width: 34px;
+  height: 20px;
+  border-radius: 12px;
+  padding: 3px;
+  background: #94a3b8;
+  cursor: inherit;
+}
+.deposit-switch input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.deposit-switch input:checked { background: var(--primary); }
+.deposit-switch input:checked::before { transform: translateX(14px); }
+.deposit-switch:has(:disabled) { opacity: .55; cursor: default; }
 .allocation-heading .segmented-control { margin-left: auto; gap: 2px; }
+.allocation-heading .deposit-switch + .segmented-control { margin-left: 6px; }
 .allocation-heading .allocation-icon, #allocationDialog .allocation-icon {
   width: 36px;
   min-height: 34px;
@@ -136,9 +169,18 @@
   [data-view="bars"] .allocation-legend button { gap: 6px; padding-inline: 4px; }
   [data-view="bars"] .allocation-legend small { font-size: 12px; }
 }
+@container (max-width: 355px) {
+  #categoryChart .allocation-heading small { display: none; }
+  .allocation-heading .deposit-switch + .segmented-control { margin-left: 0; }
+}
 @container (max-width: 308px) {
   .allocation-heading small { display: none; }
   .allocation-heading { gap: 4px; }
+}
+@container (max-width: 284px) {
+  .allocation-heading { flex-wrap: wrap; }
+  .deposit-switch { order: 1; width: 100%; }
+  .allocation-heading .deposit-switch + .segmented-control { margin-left: auto; }
 }
 body:has(#allocationDialog[open]) { overflow: hidden; }
 #allocationDialog {

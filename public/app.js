@@ -4,7 +4,7 @@ import { setupImporter } from "./import-ui.js";
 import { registerSiteTools } from "./site-tools.js?v=deposits1";
 import { setupDeposits } from "./deposits.js";
 import { brokerAccountLabel } from "./stock-plan.js";
-import { setupAllocationCharts } from "./allocation.js";
+import { setupAllocationCharts } from "./allocation.js?v=2";
 
 const currency = {
   TWD: new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 0 }),

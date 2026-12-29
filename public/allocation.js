@@ -1,19 +1,37 @@
 import { escapeHtml as html } from "./import-core.js";
 import { brokerAccountLabel } from "./stock-plan.js";
+import { depositValue } from "./assets.js?v=allocation1";
 
 const pct = new Intl.NumberFormat("zh-TW", { style: "percent", maximumFractionDigits: 2 });
 const share = n => n > 0 && n < 0.0001 ? "&lt;0.01%" : pct.format(n);
 const sum = values => Object.values(values).reduce((acc, n) => acc + n, 0);
 
-export function allocationData(state, snapshot, key) {
+const bankTypes = [
+  { type: "demand", label: "活存", color: "#0d9488" },
+  { type: "term", label: "定存", color: "#5265ad" },
+];
+
+function hasDepositHistory(snapshot) {
+  const t = snapshot.totals;
+  return snapshot.includesDeposits === true && t?.byCategory &&
+    [t.demandTwd, t.termTwd, t.totalAssetsTwd].every(Number.isFinite);
+}
+
+export function allocationData(state, snapshot, key, includeDeposits = false) {
   const source = snapshot ?? state;
   const values = source.totals[key] || {};
-  const total = sum(values);
+  const unavailable = key !== "byCategory" ? "" :
+    snapshot && !hasDepositHistory(snapshot) ? "當時未記錄存款，僅顯示投資部位。" :
+    !snapshot && !Number.isFinite(state.totals.totalAssetsTwd) ? "缺少美元匯率，暫時無法計入存款。" : "";
+  const combined = key === "byCategory" && includeDeposits && !unavailable;
+  const total = combined ? source.totals.totalAssetsTwd : sum(values);
   const history = state.snapshots;
   const cursor = snapshot ? history.findIndex(s => s.id === snapshot.id) : history.length;
-  const previous = history.slice(0, Math.max(cursor, 0)).findLast(s => s.totals?.[key] && sum(s.totals[key]) > 0);
+  const previous = history.slice(0, Math.max(cursor, 0)).findLast(s => combined
+    ? hasDepositHistory(s) && s.totals.totalAssetsTwd > 0
+    : s.totals?.[key] && sum(s.totals[key]) > 0);
   const prior = previous?.totals[key] ?? {};
-  const priorTotal = sum(prior);
+  const priorTotal = combined ? previous?.totals.totalAssetsTwd : sum(prior);
   const symbols = new Map();
   function add(id, ticker, amount) {
     if (!(amount > 0)) return;
@@ -32,15 +50,27 @@ export function allocationData(state, snapshot, key) {
       add(key === "byBroker" ? h.broker || "未設定券商" : h.categoryId || "uncategorized", h.symbol, h.valueTwd);
     }
   }
-  const rows = [...new Set([...Object.keys(values), ...Object.keys(prior)])].map(id => {
-    const value = values[id] || 0;
+  const entries = [...new Set([...Object.keys(values), ...Object.keys(prior)])].map(id =>
+    ({ id, value: values[id] || 0, before: prior[id] || 0 }));
+  if (combined) {
+    const fx = Number(state.prices.fx?.USDTWD?.rate);
+    for (const bank of bankTypes) {
+      const field = bank.type + "Twd";
+      entries.push({ id: bank, bank, value: source.totals[field], before: previous?.totals[field] ?? 0 });
+      for (const row of source.deposits ?? []) {
+        if (row.type !== bank.type || row.archived) continue;
+        add(bank, row.bank, snapshot ? row.valueTwd : depositValue(row, fx));
+      }
+    }
+  }
+  const rows = entries.map(({ id, bank, value, before }) => {
     const weight = total ? value / total : 0;
-    const change = priorTotal && total && source.totals[key] ? (weight - (prior[id] || 0) / priorTotal) * 100 : null;
+    const change = priorTotal && total && source.totals[key] ? (weight - before / priorTotal) * 100 : null;
     const stocks = [...(symbols.get(id) ?? [])].sort((a, b) => b[1] - a[1]);
     const matched = Math.abs(stocks.reduce((n, [, amount]) => n + amount, 0) - value) < 0.01;
-    return { id, value, weight, change, stocks: matched && stocks.length ? stocks : null };
+    return { id, bank, value, weight, change, stocks: matched && stocks.length ? stocks : null };
   }).filter(r => r.value > 0 || (r.change != null && r.change < 0)).sort((a, b) => b.value - a.value);
-  return { rows, total, previous };
+  return { rows, total, previous, combined, unavailable };
 }
 
 function brokerColors(state) {
@@ -71,7 +101,7 @@ function delta(change) {
 function openDetails(dialog, model, selected, money) {
   const { title, rows, total, date, previous } = model;
   const compare = previous && total ? `與 ${html(previous.date)} 快照比較` : "尚無可比較的配置";
-  dialog.innerHTML = `<header><div><h2 id="allocationTitle">${title}明細</h2>
+  dialog.innerHTML = `<header><div><h2 id="allocationTitle">${title}明細${model.combined ? "（含存款）" : ""}</h2>
       <p>${html(date)} · ${money(total)}<span>${compare}</span></p></div>${icon("x", "關閉明細")}</header>
     <div class="breakdown-grid breakdown-head"><span>${title.slice(0, 2)}</span><span>台幣金額</span><span>占比</span><span>變化<small>（百分點）</small></span></div>
     <div class="breakdown-list">${rows.map(row => `<details ${row === selected ? "open" : ""}>
@@ -79,7 +109,7 @@ function openDetails(dialog, model, selected, money) {
         <span>${money(row.value)}</span><span>${share(row.weight)}</span>${delta(row.change)}</summary>
       <div class="breakdown-stocks">${row.stocks ? row.stocks.map(([symbol, amount]) =>
         `<div class="breakdown-grid"><strong>${html(symbol)}</strong><span>${money(amount)}</span><span>${share(amount / total)}</span></div>`).join("")
-        : row.value ? "此快照無法核對單股明細" : "本期無部位"}</div>
+        : !row.value ? "本期無部位" : row.bank ? "此快照無法核對存款明細" : "此快照無法核對單股明細"}</div>
     </details>`).join("")}</div>`;
   dialog.querySelector("button").onclick = () => dialog.close();
   dialog.showModal();
@@ -92,8 +122,10 @@ function chart(panel, title, money, dialog) {
   const preference = "mystock-" + panel.id;
   try { if (localStorage.getItem(preference) === "bars") mode = "bars"; } catch {}
   panel.innerHTML = `<div class="allocation-heading"><h2>${title}</h2><small></small>
+    ${panel.id === "categoryChart" ? '<label class="deposit-switch"><input type="checkbox" role="switch" id="allocationDeposits">含存款</label>' : ""}
     <div class="segmented-control">${icon("chart-pie", "圓環圖", "ring")}${icon("chart-bar", "橫條圖", "bars")}</div>
     ${icon("maximize-2", "放大" + title)}</div>
+    <div class="allocation-context" role="status" hidden></div>
     <div class="allocation-body"><div class="allocation-ring">
       <svg viewBox="0 0 200 200" aria-hidden="true"></svg><div class="ring-value" aria-live="polite"></div>
     </div><div class="legend-wrap"><div class="allocation-legend"></div><i class="legend-thumb" hidden></i></div></div>
@@ -127,7 +159,7 @@ function chart(panel, title, money, dialog) {
     }
     center.innerHTML = row
       ? `<span>${html(row.label)}</span><strong>${share(row.weight)}</strong><small>${money(row.value)}</small>`
-      : `<span>投資總額</span><b>${money(model.total)}</b>`;
+      : `<span>${model.combined ? "總資產" : "投資總額"}</span><b>${money(model.total)}</b>`;
     if (reveal && row) {
       const button = legend.children[index];
       if (button.offsetTop < legend.scrollTop || button.offsetTop + button.offsetHeight > legend.scrollTop + legend.clientHeight) {
@@ -149,6 +181,7 @@ function chart(panel, title, money, dialog) {
   }
 
   panel.addEventListener("click", event => {
+    if (event.target.closest(".deposit-switch")) return;
     const control = event.target.closest("[data-mode]");
     if (control === expand) return openDetails(dialog, model, rows[pinned], money);
     if (control) {
@@ -211,19 +244,40 @@ export function setupAllocationCharts({ money, categoryName, categoryColor }) {
     byCategory: chart(document.getElementById("categoryChart"), "分類配置", money, dialog),
     byBroker: chart(document.getElementById("brokerChart"), "券商配置", money, dialog),
   };
-  let lastState, lastId;
-  return { render(state, snapshot) {
-    if (state === lastState && snapshot?.id === lastId) return;
-    lastState = state;
-    lastId = snapshot?.id;
-    const colors = brokerColors(state);
-    for (const [key, update] of Object.entries(charts)) {
-      const model = allocationData(state, snapshot, key);
-      for (const row of model.rows) {
-        row.color = key === "byCategory" ? categoryColor(row.id) : colors.get(row.id) ?? "#64748b";
-        row.label = key === "byCategory" ? categoryName(row.id) : brokerAccountLabel(row.id);
-      }
-      update({ ...model, date: snapshot?.date ?? "目前" });
+  const toggle = document.getElementById("allocationDeposits");
+  const note = document.querySelector("#categoryChart .allocation-context");
+  const preference = "mystock-categoryChart-includeDeposits";
+  let lastState, lastSnapshot, includeDeposits = false;
+  try { includeDeposits = localStorage.getItem(preference) === "true"; } catch {}
+  function renderCategory() {
+    const model = allocationData(lastState, lastSnapshot, "byCategory", includeDeposits);
+    toggle.disabled = Boolean(model.unavailable);
+    toggle.checked = model.combined;
+    note.hidden = !model.unavailable;
+    note.textContent = model.unavailable;
+    for (const row of model.rows) {
+      row.color = row.bank?.color ?? categoryColor(row.id);
+      row.label = row.bank?.label ?? categoryName(row.id);
     }
+    charts.byCategory({ ...model, date: lastSnapshot?.date ?? "目前" });
+  }
+  toggle.disabled = true;
+  toggle.addEventListener("change", () => {
+    includeDeposits = toggle.checked;
+    try { localStorage.setItem(preference, String(includeDeposits)); } catch {}
+    renderCategory();
+  });
+  return { render(state, snapshot) {
+    if (state === lastState && snapshot?.id === lastSnapshot?.id) return;
+    lastState = state;
+    lastSnapshot = snapshot;
+    renderCategory();
+    const colors = brokerColors(state);
+    const model = allocationData(state, snapshot, "byBroker");
+    for (const row of model.rows) {
+      row.color = colors.get(row.id) ?? "#64748b";
+      row.label = brokerAccountLabel(row.id);
+    }
+    charts.byBroker({ ...model, date: snapshot?.date ?? "目前" });
   } };
 }
